@@ -174,7 +174,8 @@ const HELP = `פקודות (שולחים מייל לבוט עם המילה הס�
 חסום user@gmail.com          לא מקבל יותר כלום (גם לא תשובה)
 בטל חסימה user@gmail.com
 חסומים                        רשימת החסומים
-יומן                          היומן של הבוט כקובץ מצורף`;
+יומן                          היומן של הבוט כקובץ מצורף
+קישור user@gmail.com         שולח ללקוח קישורי תשלום חדשים ב-PayPal`;
 
 /**
  * Owner commands. Returns { text, log } for the reply, or null when the email has no command

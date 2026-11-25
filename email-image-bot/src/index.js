@@ -108,7 +108,15 @@ async function answerMessage(mail, replyTo, sender) {
   const ownText = `${incomingSubject}\n${stripQuotedText(mail.text || '')}`;
   if (logsKey.length >= 8 && ownText.includes(logsKey)) {
     // The owner's commands (subscribers, price...), or just the log.
-    const command = adminCommand(sender, ownText.split(logsKey).join(' '));
+    const ownCommands = ownText.split(logsKey).join(' ');
+    let command = adminCommand(sender, ownCommands);
+    // "קישור user@gmail.com": emails that customer the PayPal links (a package, or more images when used up).
+    const linkFor = [...ownCommands.matchAll(/^[ \t]*(?:קישור|שלח קישור|link)[ \t]+(\S+@[^\s,]+)/gim)].map((m) => m[1].toLowerCase());
+    if (linkFor.length) {
+      const out = [];
+      for (const email of linkFor) out.push(await sendPaymentLinks(email).catch((err) => `⚠ ${email}: ${err.message}`));
+      command = { text: `${out.join('\n')}${command ? `\n\n${command.text}` : ''}`, log: `payment links to ${linkFor.join(', ')}`, wantsLog: command?.wantsLog };
+    }
     const logInfo = `היומן של הבוט מצורף (500 השורות האחרונות).\nהשרת פועל ${Math.round(process.uptime() / 60)} דקות.\nלרשימת הפקודות: שלחו את המילה הסודית עם המילה "עזרה".`;
     let replyText = command ? command.text : logInfo;
     if (command?.paypalChanged) {
@@ -140,6 +148,11 @@ async function answerMessage(mail, replyTo, sender) {
     }
   }
 
+  // Someone who has to pay and writes without a link (e.g. "send me a payment link"): the payment links.
+  if (links.length === 0 && !access(sender).ok && !rateLimited(sender)) {
+    await replyWithPayment(mail, replyTo, sender);
+    return;
+  }
   if (links.length === 0) {
     if (answersOurNotice(mail) || !noticeAllowed(sender)) {
       log(`no link in message from ${sender} (notice already sent a moment ago)`);
@@ -159,12 +172,7 @@ async function answerMessage(mail, replyTo, sender) {
   // Monthly subscriptions (when the owner turned them on).
   const membership = access(sender);
   if (!membership.ok) {
-    log(`not a subscriber: ${sender}`);
-    if (noticeAllowed(sender, 30)) {
-      // PayPal links made for this address (or the owner's written payment instructions).
-      const links = await paymentText(sender, membership.needs);
-      await send(plainReply(mail, replyTo, links ? `${membership.head}\n\n${links}` : membership.text));
-    }
+    await replyWithPayment(mail, replyTo, sender);
     return;
   }
   log(`message from ${sender}: ${links.length} link(s)`);
@@ -352,6 +360,31 @@ async function activationStep(sender, fresh) {
     };
   }
   return { text: ACTIVATION_TEXT, log: 'asked again' };
+}
+
+/** The reply to someone who has to pay: PayPal links made for this address (at most every few minutes). */
+async function replyWithPayment(mail, replyTo, sender) {
+  const membership = access(sender);
+  log(`not a subscriber: ${sender}`);
+  // Its own timer: a "no link" notice a moment earlier must not hold back the payment links.
+  if (!noticeAllowed(`pay:${sender}`, 10)) return;
+  const links = await paymentText(sender, membership.needs);
+  await send(plainReply(mail, replyTo, links ? `${membership.head}\n\n${links}` : membership.text));
+}
+
+/** The owner's "קישור" command: emails the customer fresh PayPal links. */
+async function sendPaymentLinks(email) {
+  const membership = access(email);
+  if (membership.blocked) return `${email} חסום, לא נשלח.`;
+  const needs = membership.needs || 'extra';
+  const links = await paymentText(email, needs);
+  if (!links) return `⚠ ${email}: PayPal לא מחובר או שיצירת הקישור נכשלה (ראו ביומן).`;
+  const head = membership.head || (needs === 'extra'
+    ? 'אפשר לקנות עוד תמונות לחודש הזה, בתשלום חד-פעמי ב-PayPal:'
+    : 'בחרו חבילה ולחצו על הקישור לתשלום ב-PayPal:');
+  await sendReply({ to: email, subject: 'קישורים לתשלום', text: `${hello(email)}\n\n${head}\n\n${links}\n`, attachments: [] });
+  log(`payment links sent to ${email} (${needs})`);
+  return `✓ נשלחו קישורי תשלום ל-${email} (${needs === 'extra' ? 'תמונות נוספות' : 'מנוי'})`;
 }
 
 function plainReply(mail, to, body) {
