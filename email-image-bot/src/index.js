@@ -13,6 +13,7 @@ import {
   startVerification, VERIFY, whoIsEmail,
 } from './web/accounts.js';
 import { checkPayments, paymentText, setupPaypal } from './paypal.js';
+import { alertOwner, startHealthChecks } from './alerts.js';
 import { access, hello, paymentSummary, rememberName, adminCommand, recordUse } from './subscriptions.js';
 import { detectSite, loadStore, recordStats } from './web/jobs.js';
 import { startWebServer } from './web/server.js';
@@ -91,7 +92,7 @@ function noticeAllowed(sender, minutes = 6 * 60) {
   return true;
 }
 // A reply to one of our own notices (a person saying thanks, or an auto-responder): never answered again.
-const OUR_NOTICES = ['לא מצאתי קישור בהודעה', 'השירות הזה פתוח למנויים בלבד', 'צריך מנוי חודשי', 'נגמרו התמונות של החודש', 'המנוי שלכם הסתיים', 'נשלחו הרבה מאוד הודעות'];
+const OUR_NOTICES = ['לא מצאתי קישור בהודעה', 'יש עיכוב זמני בשירות', 'השירות הזה פתוח למנויים בלבד', 'צריך מנוי חודשי', 'נגמרו התמונות של החודש', 'המנוי שלכם הסתיים', 'נשלחו הרבה מאוד הודעות'];
 const answersOurNotice = (mail) => OUR_NOTICES.some((t) => String(mail.text || '').includes(t));
 
 const NO_LINK_TEXT =
@@ -489,6 +490,7 @@ async function main() {
     if (!via) await sleep(backoff(attempt), 'sending check');
   }
   log(`replies will be sent via ${via}`);
+  startHealthChecks();
   // New PayPal payments, renewals and cancellations, every few minutes.
   const confirm = (to, text) =>
     sendReply({ to, subject: 'התשלום התקבל ✓', text: `${hello(to)}\n\n${text}\n`, attachments: [] }).catch((err) => log('confirmation failed:', err.message));
@@ -497,7 +499,10 @@ async function main() {
   await warmUpModeration().then(
     (status) => log(`modesty filter ${status}`),
     // Fails closed: until this is fixed, files that need this check are not sent.
-    (err) => log(`MODESTY FILTER PROBLEM - files will not be sent until it is fixed: ${err.message}`),
+    (err) => {
+      log(`MODESTY FILTER PROBLEM - files will not be sent until it is fixed: ${err.message}`);
+      alertOwner('modesty', 'סינון הצניעות לא עובד', `סינון הצניעות לא נטען, ולכן הבוט לא שולח קבצים.\nהשגיאה: ${err.message}\n\nמה לעשות: Reboot לשרת ב-Kamatera. אם זה לא עוזר, לשלוח את ההודעה הזו ל-Claude.`);
+    },
   );
   // Reconnect when Gmail drops the connection: quickly the first time, then slower and slower while it keeps
   // failing (many logins in a row look like an attack and make Gmail lock the account for longer).
@@ -514,6 +519,15 @@ async function main() {
         .filter(Boolean)
         .join(' | ');
       log('IMAP connection failed:', err.message, detail ? `(${detail})` : '');
+      // Still failing after a while: tell the owner (the email goes out over SMTP, which may still work).
+      if (failures >= 4) {
+        alertOwner('imap', 'הבוט לא מצליח להתחבר לתיבת המייל',
+          `הבוט מנסה להתחבר ל-Gmail ונכשל כבר כמה פעמים ברציפות, ולכן הוא לא רואה מיילים חדשים.\nהשגיאה: ${err.message}${detail ? ` (${detail})` : ''}\n\n` +
+          'הבוט ממשיך לנסות לבד. אם זה לא מסתדר תוך שעה:\n' +
+          '1. להיכנס ל-Gmail של הבוט ולבדוק שאין הודעה על נעילה או על פעילות חשודה.\n' +
+          '2. אם החשבון תקין, ייתכן שסיסמת האפליקציה בוטלה. צריך ליצור סיסמה חדשה ולשלוח אותה ל-Claude.\n\n' +
+          'המיילים של הלקוחות לא הולכים לאיבוד: ברגע שהחיבור יחזור, הבוט יענה לכולם.');
+      }
     }
     failures = Date.now() - started > 10 * 60 * 1000 ? 0 : failures + 1; // a long, healthy connection resets it
     await sleep(backoff(failures - 1), 'reconnecting');

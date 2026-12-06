@@ -4,6 +4,7 @@
 // the images for that email address; a cancelled subscription simply is not renewed.
 // The keys are given by the owner in an email command and kept only in the server's data (never in the code).
 
+import { alertOwner } from './alerts.js';
 import { allMembers, grantExtra, grantPlan, paypalSettings, savePaypal } from './subscriptions.js';
 
 const log = (...args) => console.log(new Date().toISOString(), ...args);
@@ -16,7 +17,7 @@ let tokenUntil = 0;
 
 export const paypalReady = () => Boolean(paypalSettings().id && paypalSettings().secret && paypalSettings().plans?.[50]);
 
-async function api(method, path, body) {
+async function api(method, path, body, retried = false) {
   const pp = paypalSettings();
   if (!token || Date.now() > tokenUntil) {
     const res = await fetch(`${API()}/v1/oauth2/token`, {
@@ -40,6 +41,11 @@ async function api(method, path, body) {
     signal: AbortSignal.timeout(20000),
   });
   const data = await res.json().catch(() => ({}));
+  // An expired or refused login: log in again once before giving up.
+  if (res.status === 401 && !retried) {
+    token = null;
+    return api(method, path, body, true);
+  }
   if (!res.ok) throw new Error(`PayPal ${method} ${path.split('?')[0]} (${res.status}): ${data.message || data.name || 'error'}`);
   return data;
 }
@@ -144,6 +150,9 @@ export async function paymentText(email, kind) {
     return `${lines.join('\n\n')}\n\nחשוב לדעת:\n${notes.map((n) => `• ${n}`).join('\n')}`;
   } catch (err) {
     log('PayPal link failed:', err.message);
+    alertOwner('paypal', 'קישורי התשלום של PayPal לא עובדים',
+      `הבוט לא הצליח ליצור קישור תשלום ב-PayPal, ולכן מי שצריך לשלם מקבל הודעה בלי קישורים.\nהשגיאה: ${err.message}\n\n` +
+      'מה לעשות: קודם Reboot לשרת ב-Kamatera (לפעמים השעון של השרת משתבש). אם זה ממשיך, לבדוק שחשבון ה-PayPal תקין, ולשלוח את ההודעה הזו ל-Claude.');
     return null;
   }
 }
