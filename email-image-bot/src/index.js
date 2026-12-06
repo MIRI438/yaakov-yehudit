@@ -39,6 +39,8 @@ function shouldIgnore(mail, sender) {
   if (autoSubmitted !== 'no') return 'auto-submitted';
   if (/^(bulk|list|junk|auto_reply)$/i.test(String(mail.headers.get('precedence') || ''))) return 'bulk/list';
   if (mail.headers.get('x-autoreply') || mail.headers.get('x-autorespond')) return 'auto-reply';
+  // Newsletters and shop promotions (a person writing to the bot never sends these headers).
+  if (mail.headers.get('list-unsubscribe') || mail.headers.get('list-id')) return 'newsletter';
   return null;
 }
 
