@@ -92,7 +92,7 @@ export const paymentSummary = () => payLines(subs());
 
 function payLines(s) {
   // With PayPal connected, payment is only through PayPal: the written instructions are not shown.
-  if (s.paypal?.plans?.[50]) return 'המחיר: 50 תמונות בחודש ב-₪5, או 100 תמונות בחודש ב-₪8, בתשלום ב-PayPal.';
+  if (s.paypal?.plans?.[50]) return 'המחיר: 50 תמונות בחודש ב-₪5, 100 ב-₪8 או 200 ב-₪15, בתשלום ב-PayPal.';
   const lines = [];
   if (s.price) lines.push(`מחיר: ${s.price}`);
   lines.push(s.payText || 'לפרטים על המנוי אפשר להשיב למייל הזה.');
@@ -161,7 +161,7 @@ export const allMembers = () => subs().members;
 
 const HELP = `פקודות (שולחים מייל לבוט עם המילה הסודית ועם הפקודה, כל פקודה בשורה משלה):
 
-חבילה user@gmail.com 50     חבילה של 50 תמונות לחודש (או 100), החל מהיום
+חבילה user@gmail.com 50     חבילה של 50 תמונות לחודש (או 100, 200), החל מהיום
 תוספת user@gmail.com 50     עוד 50 תמונות לחודש הנוכחי (למי שגמר את החבילה)
 הוסף user@gmail.com 30      מנוי בלי הגבלת תמונות ל-30 יום (או הארכה)
 הסר user@gmail.com           מבטל מנוי

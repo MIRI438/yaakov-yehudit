@@ -9,7 +9,7 @@ import { allMembers, grantExtra, grantPlan, paypalSettings, savePaypal } from '.
 
 const log = (...args) => console.log(new Date().toISOString(), ...args);
 
-export const PACKAGES = { 50: 5, 100: 8 }; // images a month -> shekels
+export const PACKAGES = { 50: 5, 100: 8, 200: 15 }; // images a month -> shekels
 const API = () => (process.env.PAYPAL_API || (paypalSettings().sandbox ? 'https://api-m.sandbox.paypal.com' : 'https://api-m.paypal.com'));
 
 let token = null;
@@ -69,7 +69,16 @@ export async function setupPaypal() {
       ? 'אלה מפתחות Sandbox (לבדיקות בלבד, בלי כסף אמיתי). צריך את המפתחות מהלשונית Live באותו מסך.'
       : 'PayPal לא מכירים את המפתחות האלה. ודאי שהעתקת את ה-Client ID ואת ה-Secret המלאים, מהלשונית Live.');
   }
+  await ensurePlans();
+  savePaypal();
+  return `PayPal מחובר ✓ (חבילות: ${Object.entries(PACKAGES).map(([i, p]) => `${i} תמונות ב-₪${p}`).join(', ')})`;
+}
+
+/** The product and a monthly plan for every package (a package added later gets its plan on first use). */
+async function ensurePlans() {
+  const pp = paypalSettings();
   pp.plans ||= {};
+  if (pp.product && Object.keys(PACKAGES).every((i) => pp.plans[i])) return;
   if (!pp.product) {
     const product = await api('POST', '/v1/catalogs/products', { name: 'Linkra – תמונות במייל', type: 'SERVICE', category: 'SOFTWARE' });
     pp.product = product.id;
@@ -92,7 +101,6 @@ export async function setupPaypal() {
     pp.plans[images] = plan.id;
   }
   savePaypal();
-  return `PayPal מחובר ✓ (חבילות: ${Object.entries(PACKAGES).map(([i, p]) => `${i} תמונות ב-₪${p}`).join(', ')})`;
 }
 
 const site = () => (process.env.PUBLIC_URL || '').replace(/\/$/, '');
@@ -136,6 +144,7 @@ async function extraLink(email, images) {
 export async function paymentText(email, kind) {
   if (!paypalReady()) return null;
   try {
+    await ensurePlans();
     const lines = [];
     for (const [images, price] of Object.entries(PACKAGES)) {
       const link = kind === 'extra' ? await extraLink(email, images) : await subscribeLink(email, images);
