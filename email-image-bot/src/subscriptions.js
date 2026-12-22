@@ -36,6 +36,7 @@ export function access(email) {
   if (!s.on) return { ok: true, why: 'off' };
   if (email && email === s.owner) return { ok: true, why: 'owner' };
   const member = s.members[email];
+  rollPrepaid(member);
   if (member && member.until > Date.now()) {
     const left = imagesLeft(member);
     if (left !== null && left <= 0) {
@@ -51,7 +52,7 @@ export function access(email) {
         ? 'זו הייתה התמונה האחרונה בחבילה של החודש.\nאפשר לקנות עוד תמונות לחודש הזה, בתשלום חד-פעמי ב-PayPal:'
         : after === 1 ? 'נשארה לכם עוד תמונה אחת בחבילה של החודש.' : `נשארו לכם עוד ${after} תמונות בחבילה של החודש.`);
     }
-    if (daysLeft <= 3 && !member.autoRenew) notes.push(`המנוי שלכם מסתיים ב-${fmtDate(member.until)}. אחרי זה, כשתשלחו קישור, תקבלו קישור לחידוש.`);
+    if (daysLeft <= 3 && !member.autoRenew && !member.prepaid) notes.push(`המנוי שלכם מסתיים ב-${fmtDate(member.until)}. אחרי זה, כשתשלחו קישור, תקבלו קישור לחידוש.`);
     // The last image of the month: the links to buy more go in this same reply (added by the caller).
     return { ok: true, why: 'member', note: notes.join('\n'), payNow: after !== null && after <= 0 ? 'extra' : null };
   }
@@ -113,6 +114,7 @@ export function recordUse(email, files) {
   const s = subs();
   email = norm(email);
   const member = s.members[email];
+  rollPrepaid(member);
   if (s.on && member && member.until > Date.now() && member.plan) {
     const fromPlan = Math.min(files, Math.max(0, member.plan - (member.used || 0)));
     member.used = (member.used || 0) + fromPlan;
@@ -121,6 +123,22 @@ export function recordUse(email, files) {
     s.trials[email] = (s.trials[email] || 0) + 1;
   }
   saveStore();
+}
+
+/**
+ * Months paid in advance (the owner's "חבילה user 200 4"): when a month ends, the next one starts by itself,
+ * with the package's images counted from zero again.
+ */
+function rollPrepaid(member) {
+  if (!member?.prepaid || !member.plan) return;
+  let changed = false;
+  while (member.prepaid > 0 && member.until <= Date.now()) {
+    member.until += 30 * DAY;
+    member.used = 0;
+    member.prepaid -= 1;
+    changed = true;
+  }
+  if (changed) saveStore();
 }
 
 /** A paid month of a package (from the owner's command now, from PayPal later). */
@@ -162,6 +180,7 @@ export const allMembers = () => subs().members;
 const HELP = `פקודות (שולחים מייל לבוט עם המילה הסודית ועם הפקודה, כל פקודה בשורה משלה):
 
 חבילה user@gmail.com 50     חבילה של 50 תמונות לחודש (או 100, 200), החל מהיום
+חבילה user@gmail.com 200 4   חבילה ששולמה מראש ל-4 חודשים (מתחדשת לבד כל 30 יום)
 תוספת user@gmail.com 50     עוד 50 תמונות לחודש הנוכחי (למי שגמר את החבילה)
 הוסף user@gmail.com 30      מנוי בלי הגבלת תמונות ל-30 יום (או הארכה)
 הסר user@gmail.com           מבטל מנוי
@@ -218,9 +237,16 @@ export function adminCommand(sender, fresh) {
       const member = (s.members[email] ||= { since: Date.now(), until: Date.now() });
       member.until = Math.max(member.until, Date.now()) + days * DAY;
       out.push(`✓ ${email}: מנוי עד ${fmtDate(member.until)}`);
-    } else if ((m = /^(?:חבילה|plan)\s+(\S+@\S+?)\s+(\d{1,5})\s*$/i.exec(line))) {
+    } else if ((m = /^(?:חבילה|plan)\s+(\S+@\S+?)\s+(\d{1,5})(?:\s+(\d{1,2}))?\s*$/i.exec(line))) {
+      // Optional number of months paid in advance (default 1): each month gets the full package again.
+      const months = Math.max(1, Number(m[3] || 1));
       const member = grantPlan(m[1], Number(m[2]));
-      out.push(`✓ ${norm(m[1])}: חבילה של ${m[2]} תמונות לחודש, עד ${fmtDate(member.until)}`);
+      member.prepaid = (member.prepaid || 0) + months - 1;
+      saveStore();
+      const last = member.until + member.prepaid * 30 * DAY;
+      out.push(`✓ ${norm(m[1])}: חבילה של ${m[2]} תמונות לחודש` +
+        (months > 1 ? `, ${months} חודשים (מתחדשת לבד כל 30 יום), עד ${fmtDate(last)}` : `, עד ${fmtDate(member.until)}`));
+      if (member.autoRenew && member.subId) out.push(`  ⚠ ל-${norm(m[1])} יש גם מנוי פעיל ב-PayPal שמחייב כל חודש. אם שילמו מראש, כדאי שיבטלו אותו ב-PayPal כדי שלא יחויבו פעמיים.`);
     } else if ((m = /^(?:תוספת|extra)\s+(\S+@\S+?)\s+(\d{1,5})\s*$/i.exec(line))) {
       const member = grantExtra(m[1], Number(m[2]));
       out.push(member ? `✓ ${norm(m[1])}: עוד ${m[2]} תמונות (יש לו עכשיו ${imagesLeft(member) ?? 'ללא הגבלה'})` : `${norm(m[1])} אינו מנוי פעיל. קודם: חבילה ${norm(m[1])} 50`);
@@ -244,7 +270,8 @@ export function adminCommand(sender, fresh) {
         .sort((a, b) => a[1].until - b[1].until)
         .map(([email, mem]) => {
           const pkg = mem.plan ? ` · חבילת ${mem.plan}: נוצלו ${mem.used || 0}${mem.extra ? ` (+${mem.extra} תוספת)` : ''}` : '';
-          return `${mem.until > Date.now() ? '✓' : '✗'} ${email} – עד ${fmtDate(mem.until)}${pkg}`;
+          const ahead = mem.prepaid ? ` · שולם מראש עד ${fmtDate(mem.until + mem.prepaid * 30 * DAY)}` : '';
+          return `${mem.until > Date.now() || mem.prepaid ? '✓' : '✗'} ${email} – עד ${fmtDate(mem.until)}${pkg}${ahead}`;
         });
       out.push(rows.length ? `מנויים (${rows.length}):\n${rows.join('\n')}` : 'אין עדיין מנויים.');
     } else if (/^(?:הפעל מנויים|subscriptions on)$/i.test(line)) {
