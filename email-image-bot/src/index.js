@@ -14,7 +14,8 @@ import {
 } from './web/accounts.js';
 import { checkPayments, paymentText, setupPaypal } from './paypal.js';
 import { alertOwner, startHealthChecks } from './alerts.js';
-import { access, hello, paymentSummary, rememberName, adminCommand, recordUse } from './subscriptions.js';
+import { optOut, startCampaign } from './campaign.js';
+import { access, hello, paymentSummary, rememberName, adminCommand, recordUse, noteReferral, REFERRAL_GIFT } from './subscriptions.js';
 import { detectSite, loadStore, recordStats } from './web/jobs.js';
 import { startWebServer } from './web/server.js';
 
@@ -64,6 +65,8 @@ async function handleMessage(source) {
     return;
   }
   rememberName(sender, (mail.replyTo?.value?.[0]?.address ? mail.replyTo : mail.from)?.value?.[0]?.name || mail.from?.value?.[0]?.name);
+  // Bring a friend: an existing user in CC (or To) on a new person's first email.
+  noteReferral(sender, [mail.cc, mail.to].flatMap((a) => [a || []].flat()).flatMap((a) => a.value || []).map((v) => v.address), config.email);
   // Every email from a person gets an answer: the files, or what went wrong.
   try {
     await answerMessage(mail, replyTo, sender);
@@ -136,6 +139,13 @@ async function answerMessage(mail, replyTo, sender) {
 
   if (access(sender).blocked) {
     log(`blocked sender ${sender}: ignored`);
+    return;
+  }
+  // "הסר": no more campaign emails to this address.
+  const firstLine = stripQuotedText(mail.text || '').trim().split('\n')[0].trim();
+  if (/^(?:הסר|הסירו|הסירו אותי|unsubscribe|remove)[.!]?$/i.test(firstLine) || /^(?:הסר|unsubscribe)$/i.test(incomingSubject)) {
+    optOut(sender);
+    await send(plainReply(mail, replyTo, 'הוסרת מרשימת התפוצה, ולא נשלח לך יותר מיילי פרסום.\nאם תרצי בכל זאת לקבל תמונה, אפשר תמיד לשלוח לי קישור.'));
     return;
   }
   let links = findLinks(mail.text, mail.html || '', incomingSubject);
@@ -285,7 +295,15 @@ async function answerMessage(mail, replyTo, sender) {
     const links = membership.payNow ? await paymentText(sender, membership.payNow) : null;
     text += `\n${membership.note}\n${membership.payNow ? `\n${links || paymentSummary()}\n` : ''}`;
   }
-  if (attachments.length || downloadLinks.length) recordUse(sender, membership.why === 'trial' ? 1 : attachments.length + downloadLinks.length);
+  const referrer = (attachments.length || downloadLinks.length)
+    ? recordUse(sender, membership.why === 'trial' ? 1 : attachments.length + downloadLinks.length)
+    : null;
+  if (referrer) {
+    const friend = mail.from?.value?.[0]?.name || sender;
+    send({ to: referrer, subject: `🎁 נוספו לך ${REFERRAL_GIFT} הורדות במתנה`, attachments: [],
+      text: `${hello(referrer)}\n\n✓ ${friend} הצטרפה בזכותכם!\nנוספו לכם ${REFERRAL_GIFT} הורדות במתנה. תודה שהבאתם חברה.\n\nרוצים עוד? הזמינו חברה נוספת: בקשו ממנה לשלוח לבוט קישור ולשים אתכם בהעתק (CC).` })
+      .catch((err) => log('referral notice failed:', err.message));
+  }
   text = text.replace(/\n{3,}/g, '\n\n');
   const subject = mail.subject ? (/^re:/i.test(mail.subject) ? mail.subject : `Re: ${mail.subject}`) : 'הקובץ שלך';
   const reply = {
@@ -491,6 +509,7 @@ async function main() {
   }
   log(`replies will be sent via ${via}`);
   startHealthChecks();
+  startCampaign(send);
   // New PayPal payments, renewals and cancellations, every few minutes.
   const confirm = (to, text) =>
     sendReply({ to, subject: 'התשלום התקבל ✓', text: `${hello(to)}\n\n${text}\n`, attachments: [] }).catch((err) => log('confirmation failed:', err.message));

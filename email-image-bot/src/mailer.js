@@ -43,12 +43,42 @@ export async function verifySending() {
 
 const escapeHtml = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** The same text as an HTML email that reads right to left (Hebrew); links stay clickable and left to right. */
+const inline = (t) => String(t).split(/(https?:\/\/[^\s<>"]+)/g).map((part, i) => (i % 2
+  ? `<a href="${escapeHtml(part)}" dir="ltr" style="unicode-bidi:embed;word-break:break-all;color:#7b2ff7;font-weight:bold">${escapeHtml(part)}</a>`
+  : escapeHtml(part))).join('');
+
+/** A link on a line of its own becomes a big button (PayPal links get a payment label). */
+function button(url) {
+  const label = /paypal\.com/i.test(url) ? 'לתשלום ב-PayPal' : 'לפתיחת הקישור';
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:6px 0 14px"><tr>
+<td align="center" bgcolor="#e0129f" style="border-radius:999px;background:#e0129f;background-image:linear-gradient(180deg,#ff4fc0 0%,#e0129f 55%,#b80a82 100%);border-bottom:5px solid #7a0657">
+<a href="${escapeHtml(url)}" style="display:inline-block;padding:13px 30px;font-size:17px;font-weight:800;color:#ffffff;text-decoration:none;border-radius:999px;font-family:Arial,Helvetica,sans-serif">${label}</a></td></tr></table>`;
+}
+
+/** The same text as a designed HTML email that reads right to left (Hebrew), in the Linkra style. */
 export function rtlHtml(text) {
-  const body = String(text).split(/(https?:\/\/[^\s<>"]+)/g).map((part, i) => (i % 2
-    ? `<a href="${escapeHtml(part)}" dir="ltr" style="unicode-bidi:embed;word-break:break-all">${escapeHtml(part)}</a>`
-    : escapeHtml(part))).join('').replace(/\n/g, '<br>\n');
-  return `<div dir="rtl" style="direction:rtl;text-align:right;font-family:Arial,sans-serif;font-size:15px;line-height:1.6">${body}</div>`;
+  const lines = String(text).replace(/\n{3,}/g, '\n\n').trim().split('\n');
+  const rows = lines.map((line, i) => {
+    const t = line.trim();
+    if (!t) return '<div style="height:12px;line-height:12px">&nbsp;</div>';
+    if (/^https?:\/\/\S+$/.test(t)) return button(t);
+    if (i === 0 && /^שלום/.test(t)) return `<p style="margin:0 0 6px;font-size:20px;font-weight:800;color:#2a1650">${inline(t)}</p>`;
+    if (t.startsWith('▸')) return `<p style="margin:10px 0 2px;font-size:18px;font-weight:800;color:#7b2ff7">${inline(t.slice(1).trim())}</p>`;
+    if (t.startsWith('✓')) return `<p style="margin:4px 0;padding:10px 14px;background-color:#ecfdf3;border-radius:14px;font-size:16px;font-weight:bold;color:#067647">${inline(t)}</p>`;
+    if (t.startsWith('•')) return `<p style="margin:3px 0;font-size:15px;line-height:1.6;color:#4a3d63">${inline(t)}</p>`;
+    return `<p style="margin:3px 0;font-size:16px;line-height:1.7;color:#4a3d63">${inline(t)}</p>`;
+  }).join('\n');
+  return `<!doctype html><html lang="he" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f3eefc">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f3eefc" style="background:#f3eefc"><tr><td align="center" style="padding:20px 10px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="max-width:600px;background-color:#ffffff;border-radius:24px;overflow:hidden;font-family:Arial,Helvetica,sans-serif;direction:rtl;text-align:right">
+<tr><td align="center" bgcolor="#7b2ff7" style="background:#7b2ff7;background-image:linear-gradient(90deg,#7b2ff7 0%,#e0129f 60%,#ff8a3d 100%);padding:18px 20px">
+<div style="color:#ffffff;font-size:24px;font-weight:800;letter-spacing:1px">Linkra</div></td></tr>
+<tr><td dir="rtl" bgcolor="#ffffff" style="background-color:#ffffff;padding:24px 28px 20px;direction:rtl;text-align:right">
+${rows}
+</td></tr>
+<tr><td align="center" bgcolor="#f7f4fb" style="background-color:#f7f4fb;padding:12px 20px"><p style="margin:0;font-size:12px;color:#9a91ad">Linkra · שלחו קישור למייל הזה, והקובץ יגיע אליכם תוך דקה</p></td></tr>
+</table></td></tr></table></body></html>`;
 }
 
 /**
@@ -78,11 +108,11 @@ export async function sendReply(msg) {
     to: msg.to,
     subject: msg.subject,
     text: msg.text,
-    html: rtlHtml(msg.text),
+    html: msg.html || rtlHtml(msg.text),
     attachments: msg.attachments,
     inReplyTo: msg.inReplyTo,
     references: msg.references,
-    headers: { 'Auto-Submitted': 'auto-replied' },
+    headers: msg.headers || { 'Auto-Submitted': 'auto-replied' },
   });
 }
 

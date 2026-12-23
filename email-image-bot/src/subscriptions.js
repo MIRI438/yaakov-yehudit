@@ -4,8 +4,10 @@
 // becomes the owner (always served, gets the reports).
 
 import { saveStore, store } from './web/jobs.js';
+import { campaignCommand } from './campaign.js';
 
 const DAY = 24 * 60 * 60 * 1000;
+const log = (...args) => console.log(new Date().toISOString(), ...args);
 const fmtDate = (t) => new Date(t).toLocaleDateString('he-IL', { timeZone: 'Asia/Jerusalem' });
 
 function subs() {
@@ -57,17 +59,18 @@ export function access(email) {
     return { ok: true, why: 'member', note: notes.join('\n'), payNow: after !== null && after <= 0 ? 'extra' : null };
   }
   const used = s.trials[email] || 0;
-  if (!member && used < s.trial) {
-    const left = s.trial - used - 1;
+  const limit = s.trial + ((s.bonus ||= {})[email] || 0);
+  if (!member && used < limit) {
+    const left = limit - used - 1;
     // The last free one also carries the payment links (added by the caller, which makes them).
     const note = left > 0
       ? `נשארו לכם עוד ${left === 1 ? 'הורדה אחת' : `${left} הורדות`} בחינם.`
-      : 'זו הפעם האחרונה בחינם.\nלמנוי יש לרכוש חבילה דרך אחד הקישורים:';
+      : `זו הפעם האחרונה בחינם.\n\n${INVITE}\n\nלמנוי יש לרכוש חבילה דרך אחד הקישורים:`;
     return { ok: true, why: 'trial', note, payNow: left <= 0 ? 'subscribe' : null };
   }
   const head = member
     ? `המנוי שלכם הסתיים ב-${fmtDate(member.until)}.\nכדי לחדש, בחרו חבילה ולחצו על הקישור לתשלום ב-PayPal:`
-    : 'כדי לקבל תמונות וסרטונים מהבוט צריך מנוי חודשי.\nבחרו חבילה ולחצו על הקישור לתשלום ב-PayPal:';
+    : `כדי לקבל תמונות וסרטונים מהבוט צריך מנוי חודשי.\n\n${INVITE}\n\nאו בחרו חבילה ולחצו על הקישור לתשלום ב-PayPal:`;
   return { ok: false, needs: 'subscribe', head, text: `${head}\n\n${payLines(s)}` };
 }
 
@@ -110,6 +113,42 @@ function imagesLeft(member) {
  * After files were actually sent: a trial counts one download per link (the caller calls once per email);
  * a package counts every file, first from the month's images, then from extra packs.
  */
+// Bring a friend: a new person whose first email to the bot has an existing user in CC brings that user
+// REFERRAL_GIFT more downloads, once the friend got a first file. At most REFERRAL_MAX friends each.
+export const REFERRAL_GIFT = 10;
+const REFERRAL_MAX = 10;
+const INVITE = `רוצים עוד ${REFERRAL_GIFT} הורדות במתנה?\nהזמינו חברה: בקשו ממנה לשלוח לבוט קישור ולשים אתכם בהעתק (CC).\nכשהיא תקבל את הקובץ הראשון, יתווספו לכם ${REFERRAL_GIFT} הורדות.`;
+
+/** Remembers who brought a new sender, from the other addresses on their first email. */
+export function noteReferral(sender, addresses, botAddress) {
+  const s = subs();
+  sender = norm(sender);
+  const refs = (s.referrals ||= {});
+  if (!sender || refs[sender] || s.members[sender] || s.trials[sender] || sender === s.owner) return;
+  const known = (e) => s.trials[e] !== undefined || s.members[e] || s.names?.[e] || e === s.owner;
+  const by = addresses.map(norm).find((e) => e && e !== sender && e !== norm(botAddress) && known(e) && !(s.blocked || []).includes(e));
+  if (!by) return;
+  refs[sender] = { by, at: Date.now() };
+  saveStore();
+  log(`referral: ${sender} was brought by ${by}`);
+}
+
+/** After a friend's first file: the gift for whoever brought them. Returns that person's address, or null. */
+function creditReferral(s, email) {
+  const ref = s.referrals?.[email];
+  if (!ref || ref.credited) return null;
+  ref.credited = Date.now();
+  const count = Object.values(s.referrals).filter((r) => r.by === ref.by && r.credited && r.gift).length;
+  if (count >= REFERRAL_MAX) return null;
+  ref.gift = REFERRAL_GIFT;
+  const member = s.members[ref.by];
+  if (member && member.until > Date.now()) member.extra = (member.extra || 0) + REFERRAL_GIFT;
+  else (s.bonus ||= {})[ref.by] = ((s.bonus ||= {})[ref.by] || 0) + REFERRAL_GIFT;
+  log(`referral: ${ref.by} got ${REFERRAL_GIFT} downloads for bringing ${email}`);
+  return ref.by;
+}
+
+/** Counts files sent. Returns the address of whoever brought this sender, if that just earned them a gift. */
 export function recordUse(email, files) {
   const s = subs();
   email = norm(email);
@@ -122,7 +161,9 @@ export function recordUse(email, files) {
   } else if (s.on && !member && email !== s.owner) {
     s.trials[email] = (s.trials[email] || 0) + 1;
   }
+  const referrer = s.on ? creditReferral(s, email) : null;
   saveStore();
+  return referrer;
 }
 
 /**
@@ -185,6 +226,11 @@ const HELP = `פקודות (שולחים מייל לבוט עם המילה הס�
 הוסף user@gmail.com 30      מנוי בלי הגבלת תמונות ל-30 יום (או הארכה)
 הסר user@gmail.com           מבטל מנוי
 רשימה                         כל המנויים ועד מתי
+קמפיין (ואחריו כתובות)          שולח לכתובות את מייל הפרסום, לאט (עד 40 ביום)
+קמפיין ניסיון user@gmail.com  מייל ניסיון של הקמפיין
+קמפיין מצב                     כמה נשלחו וכמה מחכים
+קמפיין עצור                    מרוקן את התור
+הפניות                        מי הביא חברים (חבר מביא חבר)
 הפעל מנויים / כבה מנויים     האם השירות למנויים בלבד
 מחיר 20 ש"ח לחודש             המחיר שמופיע במייל למי שאינו מנוי
 תשלום: ...                    הוראות התשלום (כל מה שאחרי הנקודתיים, גם כמה שורות)
@@ -206,7 +252,7 @@ export function adminCommand(sender, fresh) {
   let wantsLog = false;
   let paypalChanged = false;
   // "תשלום:" can span several lines: it takes the lines after it until one that is another command.
-  const COMMAND = /^\s*(?:הוסף|add|חבילה|plan|תוספת|extra|הסר|מחק|remove|חסום|block|בטל חסימה|unblock|חסומים|blocked|רשימה|מנויים|list|הפעל מנויים|כבה מנויים|subscriptions|מחיר|price|ניסיון|trial|עזרה|help|יומן|log|פייפאל|paypal)(?:\s|$)/i;
+  const COMMAND = /^\s*(?:הוסף|add|חבילה|plan|תוספת|extra|הסר|מחק|remove|חסום|block|בטל חסימה|unblock|חסומים|blocked|רשימה|מנויים|list|הפניות|referrals|הפעל מנויים|כבה מנויים|subscriptions|מחיר|price|ניסיון|trial|עזרה|help|יומן|log|פייפאל|paypal)(?:\s|$)/i;
   // PayPal keys are long, and mail programs wrap long lines: the two keys may be on lines of their own.
   const keys = /(?:^|\n)[ \t]*(?:פייפאל|paypal)\s+([A-Za-z0-9_-]{20,})\s+([A-Za-z0-9_-]{20,})/i.exec(fresh);
   if (keys) {
@@ -216,6 +262,13 @@ export function adminCommand(sender, fresh) {
     paypalChanged = true;
     out.push('מפתחות PayPal נשמרו, בודק את החיבור...');
     fresh = fresh.slice(0, keys.index) + fresh.slice(keys.index + keys[0].length);
+  }
+  // "קמפיין" takes every address after it (or ניסיון / מצב / עצור).
+  const camp = /(?:^|\n)[ \t]*(?:קמפיין|campaign)[ \t]*([^\n]*)([\s\S]*)$/i.exec(fresh);
+  if (camp) {
+    const sub = camp[1].trim();
+    out.push(campaignCommand(/^(?:ניסיון|test|מצב|status|עצור|stop)(?:\s|$)/i.test(sub) ? sub : '', camp[1] + camp[2], s.owner));
+    fresh = fresh.slice(0, camp.index);
   }
   const lines = fresh.split('\n');
   const payAt = lines.findIndex((l) => /^\s*(?:תשלום|pay)\s*:/i.test(l));
@@ -265,6 +318,13 @@ export function adminCommand(sender, fresh) {
       out.push(`✓ החסימה של ${email} בוטלה`);
     } else if (/^(?:חסומים|blocked)$/i.test(line)) {
       out.push(s.blocked?.length ? `חסומים (${s.blocked.length}):\n${s.blocked.join('\n')}` : 'אין חסומים.');
+    } else if (/^(?:הפניות|referrals)$/i.test(line)) {
+      const refs = Object.entries(s.referrals || {});
+      const byWho = {};
+      for (const [friend, r] of refs) (byWho[r.by] ||= []).push(`${friend}${r.gift ? ' ✓' : r.credited ? ' (מעבר למקסימום)' : ' (עוד לא הוריד)'}`);
+      out.push(refs.length
+        ? `הפניות (${refs.length}):\n${Object.entries(byWho).map(([by, list]) => `${by} הביא/ה ${list.length}:\n  ${list.join('\n  ')}`).join('\n')}\n(✓ = קיבל/ה ${REFERRAL_GIFT} הורדות במתנה)`
+        : 'עוד אין הפניות.');
     } else if (/^(?:רשימה|מנויים|list)$/i.test(line)) {
       const rows = Object.entries(s.members)
         .sort((a, b) => a[1].until - b[1].until)
