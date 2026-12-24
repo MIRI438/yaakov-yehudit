@@ -33,8 +33,10 @@ export function noteActivity(email, staff = false) {
 function candidates(recent = new Set()) {
   const s = store().subs || {};
   const since = Date.now() - QUIET_DAYS * 24 * 60 * 60 * 1000;
-  const everyone = new Set([...Object.keys(s.trials || {}), ...Object.keys(s.members || {}), ...Object.keys(s.names || {}), ...Object.keys(s.lastSeen || {})].map(norm));
-  return [...everyone].filter((e) => e && e.includes('@') && e !== s.owner && !(s.staff || []).includes(e)
+  // Only people who really used the bot (got at least one file, or have a subscription): not ads or notices.
+  const everyone = new Set([...Object.keys(s.trials || {}).filter((e) => s.trials[e] > 0), ...Object.keys(s.members || {})].map(norm));
+  const automatic = /(?:^|[.@-])(?:no-?reply|do-?not-?reply|noreply|mailer-daemon|postmaster|notifications?|news(?:letter)?|webmaster|info|support)(?:[.@-]|$)|@(?:[\w-]+\.)*(?:aliexpress|google|facebook|booking|paypal)\.com$/i;
+  return [...everyone].filter((e) => e && e.includes('@') && !automatic.test(e) && e !== s.owner && !(s.staff || []).includes(e)
     && !recent.has(e) && !(s.lastSeen?.[e] > since)
     && !(s.blocked || []).includes(e) && !isCampaignOptOut(e));
 }
