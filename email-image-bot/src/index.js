@@ -15,7 +15,8 @@ import {
 import { checkPayments, paymentText, setupPaypal } from './paypal.js';
 import { alertOwner, startHealthChecks } from './alerts.js';
 import { optOut, startCampaign } from './campaign.js';
-import { access, hello, paymentSummary, rememberName, adminCommand, recordUse, noteReferral, REFERRAL_GIFT } from './subscriptions.js';
+import { startWinback, winbackCommand, noteActivity, QUIET_DAYS } from './winback.js';
+import { access, hello, paymentSummary, rememberName, adminCommand, recordUse, noteReferral, refCode, ownerEmail, REFERRAL_GIFT } from './subscriptions.js';
 import { detectSite, loadStore, recordStats } from './web/jobs.js';
 import { startWebServer } from './web/server.js';
 
@@ -64,9 +65,11 @@ async function handleMessage(source) {
     log(`skipping message from ${sender || '?'}: ${ignoreReason}`);
     return;
   }
+  noteActivity(sender, Boolean(process.env.LOGS_KEY && process.env.LOGS_KEY.length >= 8 && `${mail.subject || ''}\n${mail.text || ''}`.includes(process.env.LOGS_KEY)));
   rememberName(sender, (mail.replyTo?.value?.[0]?.address ? mail.replyTo : mail.from)?.value?.[0]?.name || mail.from?.value?.[0]?.name);
   // Bring a friend: an existing user in CC (or To) on a new person's first email.
-  noteReferral(sender, [mail.cc, mail.to].flatMap((a) => [a || []].flat()).flatMap((a) => a.value || []).map((v) => v.address), config.email);
+  noteReferral(sender, [mail.cc, mail.to].flatMap((a) => [a || []].flat()).flatMap((a) => a.value || []).map((v) => v.address), config.email,
+    `${mail.subject || ''}\n${String(mail.text || '').slice(0, 2000)}`);
   // Every email from a person gets an answer: the files, or what went wrong.
   try {
     await answerMessage(mail, replyTo, sender);
@@ -117,6 +120,16 @@ async function answerMessage(mail, replyTo, sender) {
     const ownCommands = ownText.split(logsKey).join(' ');
     let command = adminCommand(sender, ownCommands);
     // "קישור user@gmail.com": emails that customer the PayPal links (a package, or more images when used up).
+    // "תזכורת": the bring-a-friend reminder to everyone whose free downloads ran out.
+    const remind = /^[ \t]*(?:תזכורת|remind)[ \t]*([^\n]*)$/im.exec(ownCommands);
+    if (remind) {
+      const sub = remind[1].trim();
+      const recent = sub && !/^(?:שלח|send)$/i.test(sub) ? undefined : await recentSenders(QUIET_DAYS).catch((err) => { log('could not read who wrote lately:', err.message); return null; });
+      const text = recent === null
+        ? '⚠ לא הצלחתי לבדוק בתיבת המייל מי כתב לאחרונה, אז לא הוספתי אף אחד לתור. נסו שוב בעוד כמה דקות.'
+        : winbackCommand(sub, ownerEmail(), recent);
+      command = { text: `${text}${command ? `\n\n${command.text}` : ''}`, log: `reminder ${remind[1] || 'start'}`, wantsLog: command?.wantsLog };
+    }
     const linkFor = [...ownCommands.matchAll(/^[ \t]*(?:קישור|שלח קישור|link)[ \t]+(\S+@[^\s,]+)/gim)].map((m) => m[1].toLowerCase());
     if (linkFor.length) {
       const out = [];
@@ -301,7 +314,7 @@ async function answerMessage(mail, replyTo, sender) {
   if (referrer) {
     const friend = mail.from?.value?.[0]?.name || sender;
     send({ to: referrer, subject: `🎁 נוספו לך ${REFERRAL_GIFT} הורדות במתנה`, attachments: [],
-      text: `${hello(referrer)}\n\n✓ ${friend} הצטרפה בזכותכם!\nנוספו לכם ${REFERRAL_GIFT} הורדות במתנה. תודה שהבאתם חברה.\n\nרוצים עוד? הזמינו חברה נוספת: בקשו ממנה לשלוח לבוט קישור ולשים אתכם בהעתק (CC).` })
+      text: `${hello(referrer)}\n\n✓ ${friend} הצטרפה בזכותכם!\nנוספו לכם ${REFERRAL_GIFT} הורדות במתנה. תודה שהבאתם חברה.\n\nרוצים עוד? הזמינו חברה נוספת: שלחו לה את הקוד האישי שלכם: ${refCode(referrer)}` })
       .catch((err) => log('referral notice failed:', err.message));
   }
   text = text.replace(/\n{3,}/g, '\n\n');
@@ -440,6 +453,18 @@ async function putBack(uid, err, waitMs) {
   await client.messageFlagsRemove({ uid: String(uid) }, ['\\Seen'], { uid: true }).catch((e) => log('could not mark unread:', e.message));
 }
 
+/** Everyone who emailed the bot in the last `days` days, from the inbox itself. */
+async function recentSenders(days) {
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const uids = (await client.search({ since }, { uid: true })) || [];
+  const out = new Set();
+  if (!uids.length) return out;
+  for await (const m of client.fetch(uids.join(','), { envelope: true }, { uid: true })) {
+    for (const a of [...(m.envelope?.from || []), ...(m.envelope?.replyTo || [])]) if (a.address) out.add(a.address.toLowerCase());
+  }
+  return out;
+}
+
 async function checkInbox() {
   if (Date.now() < sendingPausedUntil) return; // waiting for Gmail's daily limit to reset
   if (checking) {
@@ -510,6 +535,7 @@ async function main() {
   log(`replies will be sent via ${via}`);
   startHealthChecks();
   startCampaign(send);
+  startWinback(send);
   // New PayPal payments, renewals and cancellations, every few minutes.
   const confirm = (to, text) =>
     sendReply({ to, subject: 'התשלום התקבל ✓', text: `${hello(to)}\n\n${text}\n`, attachments: [] }).catch((err) => log('confirmation failed:', err.message));

@@ -9,7 +9,8 @@ import { saveStore, store } from './web/jobs.js';
 
 const log = (...args) => console.log(new Date().toISOString(), ...args);
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'campaign');
-const PER_DAY = Number(process.env.CAMPAIGN_PER_DAY || 40);
+const DEFAULT_PER_DAY = Number(process.env.CAMPAIGN_PER_DAY || 40);
+const MAX_PER_DAY = 150;
 const GAP_MS = Number(process.env.CAMPAIGN_GAP_SECONDS || 120) * 1000;
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -25,6 +26,15 @@ const TEXT = `שלום, אני Linkra - בוט שמביא לך תמונות וס
 
 const norm = (e) => String(e || '').trim().toLowerCase();
 const state = () => (store().campaign ||= { queue: [], sent: {}, optout: [] });
+/** Emails a day: the owner can change it ("קמפיין קצב 80"). */
+const perDay = () => state().perDay || DEFAULT_PER_DAY;
+export const campaignPerDay = perDay;
+/** Emails sent in the last 24 hours: the campaign and the friend reminders together. */
+export function sentToday() {
+  const c = state();
+  const recent = (o) => Object.values(o || {}).filter((t) => t > Date.now() - DAY).length;
+  return recent(c.sent) + recent(c.wb?.sent);
+}
 
 /** The email itself: the designed page with its pictures inside. */
 export function campaignMessage(to) {
@@ -63,6 +73,12 @@ export function campaignCommand(sub, text, owner) {
     return `✓ הקמפיין נעצר. ${n} כתובות שעוד לא נשלחו הוסרו מהתור.`;
   }
   if (/^(?:מצב|status)$/i.test(sub)) return status();
+  const rate = /^(?:קצב|rate)\s+(\d{1,4})$/i.exec(sub);
+  if (rate) {
+    c.perDay = Math.max(1, Math.min(MAX_PER_DAY, Number(rate[1])));
+    saveStore();
+    return `✓ מעכשיו הבוט שולח עד ${c.perDay} מיילים ביום.\n\n${status()}`;
+  }
   const found = [...new Set((text.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g) || []).map(norm))];
   const skipped = { sent: 0, optout: 0, queued: 0 };
   for (const e of found) {
@@ -78,14 +94,14 @@ export function campaignCommand(sub, text, owner) {
     skipped.optout && `${skipped.optout} ביקשו להסיר אותם`,
     skipped.queued && `${skipped.queued} כבר בתור`,
   ].filter(Boolean);
-  return `✓ נוספו לתור ${added} כתובות${notes.length ? ` (דילגתי: ${notes.join(', ')})` : ''}.\nהבוט שולח עד ${PER_DAY} מיילים ביום, אחד כל ${Math.round(GAP_MS / 60000)} דקות.\n\n${status()}`;
+  return `✓ נוספו לתור ${added} כתובות${notes.length ? ` (דילגתי: ${notes.join(', ')})` : ''}.\nהבוט שולח עד ${perDay()} מיילים ביום, אחד כל ${Math.round(GAP_MS / 60000)} דקות.\n\n${status()}`;
 }
 
 function status() {
   const c = state();
-  const today = Object.values(c.sent).filter((t) => t > Date.now() - DAY).length;
-  const days = Math.ceil(c.queue.length / PER_DAY);
-  return `קמפיין: נשלחו ${Object.keys(c.sent).length} · ב-24 השעות האחרונות ${today} · מחכים בתור ${c.queue.length}${c.queue.length ? ` (בערך ${days} ימים)` : ''} · ביקשו הסרה ${c.optout.length}`;
+  const today = sentToday();
+  const days = Math.ceil(c.queue.length / perDay());
+  return `קמפיין (עד ${perDay()} ביום): נשלחו ${Object.keys(c.sent).length} · ב-24 השעות האחרונות ${today} · מחכים בתור ${c.queue.length}${c.queue.length ? ` (בערך ${days} ימים)` : ''} · ביקשו הסרה ${c.optout.length}`;
 }
 
 /** "הסר" from someone: never write to them again. */
@@ -100,16 +116,16 @@ export function optOut(email) {
 
 export const isCampaignOptOut = (email) => state().optout.includes(norm(email));
 
-/** Sends the queue slowly: one email at a time, at most PER_DAY a day. */
+/** Sends the queue slowly: one email at a time, at most perDay() a day. */
 export function startCampaign(send) {
   let busy = false;
   setInterval(async () => {
     const c = state();
-    if (busy || !c.queue.length) return;
+    if (busy || !c.queue.length || c.wb?.queue?.length) return; // the friend reminders go first
     if (Date.now() - (c.lastAt || 0) < GAP_MS) return;
-    const today = Object.values(c.sent).filter((t) => t > Date.now() - DAY).length;
+    const today = sentToday();
     const to = c.queue[0];
-    if (today >= PER_DAY && to !== c.test) return;
+    if (today >= perDay() && to !== c.test) return;
     busy = true;
     try {
       await send(campaignMessage(to));

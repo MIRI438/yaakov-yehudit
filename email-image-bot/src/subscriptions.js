@@ -3,6 +3,7 @@
 // contains LOGS_KEY and a command, e.g. "הוסף dana@gmail.com 30". The first address to send a command
 // becomes the owner (always served, gets the reports).
 
+import crypto from 'node:crypto';
 import { saveStore, store } from './web/jobs.js';
 import { campaignCommand } from './campaign.js';
 
@@ -65,12 +66,12 @@ export function access(email) {
     // The last free one also carries the payment links (added by the caller, which makes them).
     const note = left > 0
       ? `נשארו לכם עוד ${left === 1 ? 'הורדה אחת' : `${left} הורדות`} בחינם.`
-      : `זו הפעם האחרונה בחינם.\n\n${INVITE}\n\nלמנוי יש לרכוש חבילה דרך אחד הקישורים:`;
+      : `זו הפעם האחרונה בחינם.\n\n${invite(email)}\n\nלמנוי יש לרכוש חבילה דרך אחד הקישורים:`;
     return { ok: true, why: 'trial', note, payNow: left <= 0 ? 'subscribe' : null };
   }
   const head = member
     ? `המנוי שלכם הסתיים ב-${fmtDate(member.until)}.\nכדי לחדש, בחרו חבילה ולחצו על הקישור לתשלום ב-PayPal:`
-    : `כדי לקבל תמונות וסרטונים מהבוט צריך מנוי חודשי.\n\n${INVITE}\n\nאו בחרו חבילה ולחצו על הקישור לתשלום ב-PayPal:`;
+    : `כדי לקבל תמונות וסרטונים מהבוט צריך מנוי חודשי.\n\n${invite(email)}\n\nאו בחרו חבילה ולחצו על הקישור לתשלום ב-PayPal:`;
   return { ok: false, needs: 'subscribe', head, text: `${head}\n\n${payLines(s)}` };
 }
 
@@ -117,18 +118,33 @@ function imagesLeft(member) {
 // REFERRAL_GIFT more downloads, once the friend got a first file. At most REFERRAL_MAX friends each.
 export const REFERRAL_GIFT = 10;
 const REFERRAL_MAX = 10;
-const INVITE = `רוצים עוד ${REFERRAL_GIFT} הורדות במתנה?\nהזמינו חברה: בקשו ממנה לשלוח לבוט קישור ולשים אתכם בהעתק (CC).\nכשהיא תקבל את הקובץ הראשון, יתווספו לכם ${REFERRAL_GIFT} הורדות.`;
+/** Everyone's own friend code (the same every time), e.g. LK7Q3MD. */
+export function refCode(email) {
+  email = norm(email);
+  const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const h = crypto.createHash('sha256').update(email).digest();
+  const code = 'LK' + [...h.subarray(0, 5)].map((b) => abc[b % abc.length]).join('');
+  const s = subs();
+  if ((s.refCodes ||= {})[code] !== email) { s.refCodes[code] = email; saveStore(); }
+  return code;
+}
+const CODE_RE = /\bLK[A-Z2-9]{5}\b/i;
+const invite = (email) => `רוצים עוד ${REFERRAL_GIFT} הורדות במתנה?\nשלחו לחברה את הקוד האישי שלכם: ${refCode(email)}\nכשהיא שולחת לבוט קישור עם הקוד (או שמה אתכם בהעתק, CC) ומקבלת את הקובץ הראשון, יתווספו לכם ${REFERRAL_GIFT} הורדות.`;
 
 /** Remembers who brought a new sender, from the other addresses on their first email. */
-export function noteReferral(sender, addresses, botAddress) {
+export function noteReferral(sender, addresses, botAddress, text = '') {
   const s = subs();
   sender = norm(sender);
   const refs = (s.referrals ||= {});
   if (!sender || refs[sender] || s.members[sender] || s.trials[sender] || sender === s.owner) return;
   const known = (e) => s.trials[e] !== undefined || s.members[e] || s.names?.[e] || e === s.owner;
-  const by = addresses.map(norm).find((e) => e && e !== sender && e !== norm(botAddress) && known(e) && !(s.blocked || []).includes(e));
+  const ok = (e) => e && e !== sender && e !== norm(botAddress) && known(e) && !(s.blocked || []).includes(e);
+  // A friend code in the subject or the text, else an existing user in CC.
+  const code = CODE_RE.exec(text)?.[0]?.toUpperCase();
+  const byCode = code && s.refCodes?.[code];
+  const by = ok(byCode) ? byCode : addresses.map(norm).find(ok);
   if (!by) return;
-  refs[sender] = { by, at: Date.now() };
+  refs[sender] = { by, at: Date.now(), via: ok(byCode) ? 'code' : 'cc' };
   saveStore();
   log(`referral: ${sender} was brought by ${by}`);
 }
@@ -229,7 +245,12 @@ const HELP = `פקודות (שולחים מייל לבוט עם המילה הס�
 קמפיין (ואחריו כתובות)          שולח לכתובות את מייל הפרסום, לאט (עד 40 ביום)
 קמפיין ניסיון user@gmail.com  מייל ניסיון של הקמפיין
 קמפיין מצב                     כמה נשלחו וכמה מחכים
+קמפיין קצב 80                  כמה מיילים לשלוח ביום (עד 150)
 קמפיין עצור                    מרוקן את התור
+תזכורת                        מי תקבל את מייל "חבר מביא חבר" (ששלחה פעם, ולא בשבוע האחרון)
+תזכורת שלח                    שולח להן את המייל, לאט
+תזכורת ניסיון user@gmail.com  מייל ניסיון של התזכורת
+תזכורת מצב                    למי נשלח ומי באמת הביאה חברה
 הפניות                        מי הביא חברים (חבר מביא חבר)
 הפעל מנויים / כבה מנויים     האם השירות למנויים בלבד
 מחיר 20 ש"ח לחודש             המחיר שמופיע במייל למי שאינו מנוי
@@ -267,7 +288,7 @@ export function adminCommand(sender, fresh) {
   const camp = /(?:^|\n)[ \t]*(?:קמפיין|campaign)[ \t]*([^\n]*)([\s\S]*)$/i.exec(fresh);
   if (camp) {
     const sub = camp[1].trim();
-    out.push(campaignCommand(/^(?:ניסיון|test|מצב|status|עצור|stop)(?:\s|$)/i.test(sub) ? sub : '', camp[1] + camp[2], s.owner));
+    out.push(campaignCommand(/^(?:ניסיון|test|מצב|status|עצור|stop|קצב|rate)(?:\s|$)/i.test(sub) ? sub : '', camp[1] + camp[2], s.owner));
     fresh = fresh.slice(0, camp.index);
   }
   const lines = fresh.split('\n');
